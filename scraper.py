@@ -11,6 +11,11 @@ GOOGLE_API_KEY = os.getenv("GOOGLE_PLACES_API_KEY")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
 SPREADSHEET_ID = "1UrkAt6Rb2hjHTOWpQpQfdReLsuCwSqJxaVRsLlH03Bg"
 CREDENTIALS_FILE = "credentials.json"
+GHL_PRIVATE_TOKEN = os.getenv("GHL_PRIVATE_TOKEN")
+GHL_LOCATION_ID = os.getenv("GHL_LOCATION_ID")
+
+import urllib3
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
 
@@ -27,6 +32,39 @@ NICHE_QUERIES = {
     "dentist": ["dentist", "dental clinic", "family dentist", "dental office"],
     "electrician": ["electrician", "electrical contractor", "electrical repair"],
 }
+
+CITY_TIMEZONE_MAP = {
+    "new york": "America/New_York",
+    "columbus": "America/New_York",
+    "cleveland": "America/New_York",
+    "philadelphia": "America/New_York",
+    "boston": "America/New_York",
+    "miami": "America/New_York",
+    "atlanta": "America/New_York",
+    "chicago": "America/Chicago",
+    "houston": "America/Chicago",
+    "dallas": "America/Chicago",
+    "austin": "America/Chicago",
+    "san antonio": "America/Chicago",
+    "nashville": "America/Chicago",
+    "minneapolis": "America/Chicago",
+    "denver": "America/Denver",
+    "phoenix": "America/Phoenix",
+    "seattle": "America/Los_Angeles",
+    "los angeles": "America/Los_Angeles",
+    "san francisco": "America/Los_Angeles",
+    "portland": "America/Los_Angeles",
+    "san diego": "America/Los_Angeles",
+    "las vegas": "America/Los_Angeles",
+}
+
+
+def get_timezone_for_city(city: str) -> str:
+    city_lower = city.lower()
+    for key, tz in CITY_TIMEZONE_MAP.items():
+        if key in city_lower:
+            return tz
+    return "America/Chicago"  # Default to CST
 
 
 def fetch_places(query: str, city: str) -> list[dict]:
@@ -192,18 +230,21 @@ def scrape_website_features(website: str) -> dict:
     return features
 
 
-def find_email_hunter(domain: str) -> str:
+ddef find_email_hunter(domain: str) -> str:
     hunter_key = os.getenv("HUNTER_API_KEY")
     if not hunter_key or not domain:
         return ""
 
-    # Clean the domain
     domain = domain.replace("https://", "").replace("http://", "").split("/")[0]
+
+    # Priority roles to target — decision makers only
+    owner_titles = ["owner", "founder", "co-founder", "president", "ceo", "principal", "partner"]
+    manager_titles = ["manager", "director", "vice president", "vp", "general manager", "operations"]
 
     try:
         response = requests.get(
             "https://api.hunter.io/v2/domain-search",
-            params={"domain": domain, "api_key": hunter_key, "limit": 5},
+            params={"domain": domain, "api_key": hunter_key, "limit": 10},
             timeout=10
         )
         data = response.json()
@@ -211,13 +252,83 @@ def find_email_hunter(domain: str) -> str:
         if not emails:
             return ""
 
-        # Prefer personal emails over generic ones
+        # Tier 1 — Owner/Founder level
+        owners = [
+            e for e in emails
+            if any(title in (e.get("position") or "").lower() for title in owner_titles)
+        ]
+        if owners:
+            return owners[0]["value"]
+
+        # Tier 2 — Manager/Director level
+        managers = [
+            e for e in emails
+            if any(title in (e.get("position") or "").lower() for title in manager_titles)
+        ]
+        if managers:
+            return managers[0]["value"]
+
+        # Tier 3 — Any personal email over generic
         generic = {"info", "hello", "contact", "office", "sales", "support"}
         personal = [e for e in emails if e["value"].split("@")[0].lower() not in generic]
-        best = personal[0]["value"] if personal else emails[0]["value"]
-        return best
+        if personal:
+            return personal[0]["value"]
+
+        # Tier 4 — Last resort, take whatever is there
+        return emails[0]["value"]
+
     except Exception:
         return ""
+
+
+def push_to_ghl(lead: dict, outreach_subject: str, city: str) -> bool:
+    if not GHL_PRIVATE_TOKEN or not GHL_LOCATION_ID:
+        return False
+
+    if not lead.get("email_found"):
+        return False
+
+    timezone = get_timezone_for_city(city)
+
+    headers = {
+        "Authorization": f"Bearer {GHL_PRIVATE_TOKEN}",
+        "Content-Type": "application/json",
+        "Version": "2021-07-28",
+    }
+
+    payload = {
+        "locationId": GHL_LOCATION_ID,
+        "firstName": lead["name"],
+        "email": lead["email_found"],
+        "phone": lead.get("phone", ""),
+        "companyName": lead["name"],
+        "address1": lead.get("address", ""),
+        "website": lead.get("website", ""),
+        "timezone": timezone,
+        "tags": ["cold-outreach"],
+        "customFields": [
+            {
+                "key": "contact.outreach_subject",
+                "field_value": outreach_subject,
+            }
+        ],
+    }
+
+    try:
+        response = requests.post(
+            "https://services.leadconnectorhq.com/contacts/",
+            headers=headers,
+            json=payload,
+            timeout=10
+        )
+        if response.status_code in [200, 201]:
+            return True
+        else:
+            print(f"GHL error {response.status_code}: {response.text[:100]}")
+            return False
+    except Exception as e:
+        print(f"GHL push failed: {e}")
+        return False
 
 
 def build_signals_summary(lead: dict) -> str:
@@ -245,7 +356,7 @@ def build_signals_summary(lead: dict) -> str:
     return "\n".join(f"- {s}" for s in signals) if signals else f"- They have {lead['review_count']} Google reviews and a {lead['rating']} star rating."
 
 
-def generate_outreach(lead: dict, niche: str) -> str:
+def generate_outreach(lead: dict, niche: str) -> tuple[str, str]:
     signals = build_signals_summary(lead)
 
     prompt = f"""You are writing a cold email for the sender, who helps local {niche} businesses set up automated lead follow-up so they stop losing jobs to faster competitors.
@@ -266,19 +377,32 @@ Rules — follow every one:
 - BANNED punctuation: em dashes (—), en dashes (–), ellipses (…). Use periods and short sentences instead.
 - Start with "Hi," on its own line — nothing before it
 - No sign-off or signature — that will be added separately
-- Output only the email body including the greeting."""
+- Output only the email body including the greeting.
+
+After the email body, on a new line write:
+SUBJECT: [write a short compelling subject line under 8 words, specific to this business]"""
 
     message = client.messages.create(
         model="claude-haiku-4-5-20251001",
-        max_tokens=300,
+        max_tokens=400,
         messages=[{"role": "user", "content": prompt}],
     )
     text = message.content[0].text.strip()
     text = text.replace("—", ".").replace("–", "-").replace("…", ".")
-    return text
+
+    # Split email body and subject line
+    if "SUBJECT:" in text:
+        parts = text.split("SUBJECT:")
+        email_body = parts[0].strip()
+        subject = parts[1].strip()
+    else:
+        email_body = text
+        subject = f"Quick question for {lead['name']}"
+
+    return email_body, subject
 
 
-SHEET_HEADERS = ["Name", "Address", "Phone", "Website", "Rating", "Reviews", "Email Found", "Closes Early", "No Weekends", "Has Booking Form", "Review Complaint", "Outreach Email"]
+SHEET_HEADERS = ["Name", "Address", "Phone", "Website", "Rating", "Reviews", "Email Found", "Closes Early", "No Weekends", "Has Booking Form", "Review Complaint", "Outreach Email", "Subject Line", "GHL Synced"]
 
 
 def get_or_create_tab(sh, tab_name: str):
@@ -306,6 +430,8 @@ def save_to_sheets(results: list[dict], tab_name: str):
             "Yes" if r.get("has_booking") else "No",
             r.get("review_signals", {}).get("complaints", [""])[0][:200] if r.get("review_signals", {}).get("complaints") else "",
             r["outreach_email"],
+            r.get("outreach_subject", ""),
+            "Yes" if r.get("ghl_synced") else "No",
         ]
         for r in results
     ]
@@ -319,6 +445,8 @@ def run(niche: str, city: str):
     print(f"Found {len(leads)} leads. Analyzing and generating outreach...\n")
 
     results = []
+    ghl_synced_count = 0
+
     for i, lead in enumerate(leads, 1):
         print(f"[{i}/{len(leads)}] {lead['name']}", end=" ", flush=True)
         features = scrape_website_features(lead["website"])
@@ -331,15 +459,32 @@ def run(niche: str, city: str):
             if email_found:
                 print(f"(Hunter.io: {email_found})", end=" ")
 
-        outreach = generate_outreach(lead, niche)
+        lead["email_found"] = email_found
+        outreach_email, outreach_subject = generate_outreach(lead, niche)
+
+        # Push to GHL
+        ghl_synced = push_to_ghl(lead, outreach_subject, city)
+        if ghl_synced:
+            ghl_synced_count += 1
+            print(f"(GHL synced)", end=" ")
+
         status = f"— email: {email_found}" if email_found else "— no email found"
         print(status)
-        results.append({**lead, "email_found": email_found, "outreach_email": outreach})
+
+        results.append({
+            **lead,
+            "email_found": email_found,
+            "outreach_email": outreach_email,
+            "outreach_subject": outreach_subject,
+            "ghl_synced": ghl_synced,
+        })
 
     tab_name = niche.strip().title()
     save_to_sheets(results, tab_name)
     found_count = sum(1 for r in results if r["email_found"])
-    print(f"\nDone. {len(results)} leads saved to '{tab_name}' tab. Emails found: {found_count}/{len(results)}")
+    print(f"\nDone. {len(results)} leads saved to '{tab_name}' tab.")
+    print(f"Emails found: {found_count}/{len(results)}")
+    print(f"GHL synced: {ghl_synced_count}/{len(results)}")
 
     print("\nCreating Gmail drafts...")
     from gmail_draft import create_drafts_for_leads
