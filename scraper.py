@@ -2,12 +2,15 @@ import os
 import csv
 import requests
 import anthropic
+import gspread
 from dotenv import load_dotenv
 
 load_dotenv()
 
 GOOGLE_API_KEY = os.getenv("GOOGLE_PLACES_API_KEY")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
+SPREADSHEET_ID = "1UrkAt6Rb2hjHTOWpQpQfdReLsuCwSqJxaVRsLlH03Bg"
+CREDENTIALS_FILE = "credentials.json"
 
 client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
 
@@ -74,7 +77,28 @@ Output only the email body. No subject line. No placeholders like [Your Name].""
     return message.content[0].text.strip()
 
 
-def run(niche: str, city: str, output_file: str = "leads.csv"):
+def save_to_sheets(results: list[dict]):
+    gc = gspread.service_account(filename=CREDENTIALS_FILE)
+    sh = gc.open_by_key(SPREADSHEET_ID)
+    worksheet = sh.sheet1
+
+    headers = ["Name", "Address", "Phone", "Website", "Rating", "Reviews", "Outreach Email"]
+    if worksheet.row_count == 0 or worksheet.cell(1, 1).value != "Name":
+        worksheet.clear()
+        worksheet.append_row(headers)
+
+    rows = [
+        [
+            r["name"], r["address"], r["phone"], r["website"],
+            r["rating"], r["review_count"], r["outreach_email"]
+        ]
+        for r in results
+    ]
+    worksheet.append_rows(rows)
+    print(f"Saved {len(rows)} leads to Google Sheets.")
+
+
+def run(niche: str, city: str):
     print(f"\nSearching for {niche} businesses in {city}...")
     leads = search_businesses(niche, city)
     print(f"Found {len(leads)} leads. Generating outreach emails...\n")
@@ -85,13 +109,8 @@ def run(niche: str, city: str, output_file: str = "leads.csv"):
         email = generate_outreach(lead, niche, city)
         results.append({**lead, "outreach_email": email})
 
-    with open(output_file, "w", newline="", encoding="utf-8") as f:
-        fieldnames = ["name", "address", "phone", "website", "rating", "review_count", "outreach_email"]
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
-        writer.writeheader()
-        writer.writerows(results)
-
-    print(f"\nDone. {len(results)} leads saved to {output_file}")
+    save_to_sheets(results)
+    print(f"\nDone. {len(results)} leads saved to Google Sheets.")
 
 
 if __name__ == "__main__":
