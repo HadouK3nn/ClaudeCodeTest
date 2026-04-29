@@ -1,5 +1,5 @@
 import os
-import csv
+import re
 import requests
 import anthropic
 import gspread
@@ -13,6 +13,9 @@ SPREADSHEET_ID = "1UrkAt6Rb2hjHTOWpQpQfdReLsuCwSqJxaVRsLlH03Bg"
 CREDENTIALS_FILE = "credentials.json"
 
 client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+
+EMAIL_REGEX = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
+HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
 
 def search_businesses(niche: str, city: str, max_results: int = 20) -> list[dict]:
@@ -44,25 +47,49 @@ def search_businesses(niche: str, city: str, max_results: int = 20) -> list[dict
     return leads
 
 
-def generate_outreach(lead: dict, niche: str, city: str) -> str:
-    has_website = bool(lead["website"])
-    rating = lead["rating"]
-    review_count = lead["review_count"]
+def scrape_email(website: str) -> str:
+    if not website:
+        return ""
 
+    base = website.rstrip("/")
+    pages_to_try = [base, f"{base}/contact", f"{base}/contact-us", f"{base}/about"]
+
+    found_emails = set()
+    for url in pages_to_try:
+        try:
+            r = requests.get(url, headers=HEADERS, timeout=6, verify=False)
+            emails = EMAIL_REGEX.findall(r.text)
+            # filter out image/asset false positives
+            emails = [e for e in emails if not any(e.endswith(ext) for ext in [".png", ".jpg", ".gif", ".svg", ".css", ".js"])]
+            found_emails.update(emails)
+            if found_emails:
+                break
+        except Exception:
+            continue
+
+    # prefer non-generic emails (not noreply, privacy, etc.)
+    generic = {"noreply", "no-reply", "privacy", "support", "info", "webmaster", "admin"}
+    preferred = [e for e in found_emails if e.split("@")[0].lower() not in generic]
+    if preferred:
+        return preferred[0]
+    return next(iter(found_emails), "")
+
+
+def generate_outreach(lead: dict, niche: str) -> str:
     prompt = f"""You are writing a short, personalized cold outreach email on behalf of the sender, a marketing automation specialist.
 
 Business details:
 - Name: {lead["name"]}
 - Location: {lead["address"]}
 - Phone: {lead["phone"]}
-- Website: {"Yes - " + lead["website"] if has_website else "No website found"}
-- Google Rating: {rating if rating else "No rating"} ({review_count if review_count else 0} reviews)
+- Website: {"Yes - " + lead["website"] if lead["website"] else "No website found"}
+- Google Rating: {lead["rating"] if lead["rating"] else "No rating"} ({lead["review_count"] if lead["review_count"] else 0} reviews)
 - Niche: {niche}
 
 Write a cold email that:
 1. Opens with a specific observation about their business (use website, rating, or review count)
 2. Identifies one clear pain point (missing leads, no follow-up system, slow response time)
-3. Offers a specific solution: AI-powered lead follow-up + CRM automation using HighLevel
+3. Offers a specific solution: AI-powered lead follow-up + CRM automation
 4. Ends with a simple, low-pressure call to action (15-min call)
 5. Sounds human, not salesy — conversational tone
 6. Is under 150 words
@@ -82,15 +109,15 @@ def save_to_sheets(results: list[dict]):
     sh = gc.open_by_key(SPREADSHEET_ID)
     worksheet = sh.sheet1
 
-    headers = ["Name", "Address", "Phone", "Website", "Rating", "Reviews", "Outreach Email"]
-    if worksheet.row_count == 0 or worksheet.cell(1, 1).value != "Name":
+    headers = ["Name", "Address", "Phone", "Website", "Rating", "Reviews", "Email Found", "Outreach Email"]
+    if worksheet.cell(1, 1).value != "Name":
         worksheet.clear()
         worksheet.append_row(headers)
 
     rows = [
         [
             r["name"], r["address"], r["phone"], r["website"],
-            r["rating"], r["review_count"], r["outreach_email"]
+            r["rating"], r["review_count"], r["email_found"], r["outreach_email"]
         ]
         for r in results
     ]
@@ -101,16 +128,20 @@ def save_to_sheets(results: list[dict]):
 def run(niche: str, city: str):
     print(f"\nSearching for {niche} businesses in {city}...")
     leads = search_businesses(niche, city)
-    print(f"Found {len(leads)} leads. Generating outreach emails...\n")
+    print(f"Found {len(leads)} leads. Scraping emails and generating outreach...\n")
 
     results = []
     for i, lead in enumerate(leads, 1):
-        print(f"[{i}/{len(leads)}] {lead['name']}")
-        email = generate_outreach(lead, niche, city)
-        results.append({**lead, "outreach_email": email})
+        print(f"[{i}/{len(leads)}] {lead['name']}", end=" ", flush=True)
+        email_found = scrape_email(lead["website"])
+        outreach = generate_outreach(lead, niche)
+        status = f"— email: {email_found}" if email_found else "— no email found"
+        print(status)
+        results.append({**lead, "email_found": email_found, "outreach_email": outreach})
 
     save_to_sheets(results)
-    print(f"\nDone. {len(results)} leads saved to Google Sheets.")
+    found_count = sum(1 for r in results if r["email_found"])
+    print(f"\nDone. {len(results)} leads saved. Emails found: {found_count}/{len(results)}")
 
 
 if __name__ == "__main__":
