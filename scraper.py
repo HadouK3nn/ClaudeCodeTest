@@ -104,15 +104,18 @@ Output only the email body. No subject line. No placeholders like [Your Name].""
     return message.content[0].text.strip()
 
 
+SHEET_HEADERS = ["Name", "Address", "Phone", "Website", "Rating", "Reviews", "Email Found", "Outreach Email"]
+
+
 def save_to_sheets(results: list[dict]):
     gc = gspread.service_account(filename=CREDENTIALS_FILE)
     sh = gc.open_by_key(SPREADSHEET_ID)
     worksheet = sh.sheet1
 
-    headers = ["Name", "Address", "Phone", "Website", "Rating", "Reviews", "Email Found", "Outreach Email"]
-    if worksheet.cell(1, 1).value != "Name":
+    existing_headers = worksheet.row_values(1)
+    if existing_headers != SHEET_HEADERS:
         worksheet.clear()
-        worksheet.append_row(headers)
+        worksheet.append_row(SHEET_HEADERS)
 
     rows = [
         [
