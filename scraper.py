@@ -170,11 +170,14 @@ def scrape_website_features(website: str) -> dict:
         except Exception:
             continue
 
-    fake_patterns = ["example.com", "domain.com", "sentry.", "wixpress.com", "yoursite", "yourdomain"]
-    fake_usernames = {"noreply", "no-reply", "privacy", "support", "webmaster", "admin", "name", "email", "test", "user", "your"}
+    fake_patterns = ["example.com", "domain.com", "sentry.", "wixpress.com", "yoursite", "yourdomain", "placeholder", "sample"]
+    fake_usernames = {"noreply", "no-reply", "privacy", "support", "webmaster", "admin", "name", "email", "test", "user", "your", "hello", "info", "contact"}
+    fake_exact = {"user@domain.com", "email@example.com", "name@domain.com", "test@test.com", "your@email.com"}
+
     valid = [
         e for e in found_emails
-        if not any(p in e.lower() for p in fake_patterns)
+        if e.lower() not in fake_exact
+        and not any(p in e.lower() for p in fake_patterns)
         and e.split("@")[0].lower() not in fake_usernames
         and not any(e.lower().endswith(ext) for ext in [".png", ".jpg", ".webp", ".gif", ".svg", ".avif"])
         and not e.startswith("%")
@@ -182,10 +185,39 @@ def scrape_website_features(website: str) -> dict:
         and "@" in e
         and "." in e.split("@")[-1]
     ]
+
     generic_usernames = {"info", "hello", "contact", "office", "sales", "mail"}
     preferred = [e for e in valid if e.split("@")[0].lower() not in generic_usernames]
     features["email"] = preferred[0] if preferred else (valid[0] if valid else "")
     return features
+
+
+def find_email_hunter(domain: str) -> str:
+    hunter_key = os.getenv("HUNTER_API_KEY")
+    if not hunter_key or not domain:
+        return ""
+
+    # Clean the domain
+    domain = domain.replace("https://", "").replace("http://", "").split("/")[0]
+
+    try:
+        response = requests.get(
+            "https://api.hunter.io/v2/domain-search",
+            params={"domain": domain, "api_key": hunter_key, "limit": 5},
+            timeout=10
+        )
+        data = response.json()
+        emails = data.get("data", {}).get("emails", [])
+        if not emails:
+            return ""
+
+        # Prefer personal emails over generic ones
+        generic = {"info", "hello", "contact", "office", "sales", "support"}
+        personal = [e for e in emails if e["value"].split("@")[0].lower() not in generic]
+        best = personal[0]["value"] if personal else emails[0]["value"]
+        return best
+    except Exception:
+        return ""
 
 
 def build_signals_summary(lead: dict) -> str:
@@ -292,6 +324,13 @@ def run(niche: str, city: str):
         features = scrape_website_features(lead["website"])
         lead["has_booking"] = features["has_booking"]
         email_found = features["email"]
+
+        # Fallback to Hunter.io if no email found
+        if not email_found and lead["website"]:
+            email_found = find_email_hunter(lead["website"])
+            if email_found:
+                print(f"(Hunter.io: {email_found})", end=" ")
+
         outreach = generate_outreach(lead, niche)
         status = f"— email: {email_found}" if email_found else "— no email found"
         print(status)
