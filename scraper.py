@@ -182,6 +182,7 @@ Rules — follow every one:
 - Last line: casual low-pressure CTA. E.g. "Worth a quick call?" Never more than one sentence.
 - Write like a sharp friend who noticed something. Not a salesperson.
 - BANNED words: streamline, leverage, optimize, transformative, synergy, solutions, ensure, utilize, excited, pleased, I wanted to reach out, I hope this
+- BANNED punctuation: em dashes (—), en dashes (–), ellipses (…). Use periods and short sentences instead.
 - No name sign-off. Output only the email body."""
 
     message = client.messages.create(
@@ -189,7 +190,9 @@ Rules — follow every one:
         max_tokens=300,
         messages=[{"role": "user", "content": prompt}],
     )
-    return message.content[0].text.strip()
+    text = message.content[0].text.strip()
+    text = text.replace("—", ".").replace("–", "-").replace("…", ".")
+    return text
 
 
 SHEET_HEADERS = ["Name", "Address", "Phone", "Website", "Rating", "Reviews", "Email Found", "Closes Early", "No Weekends", "Has Booking Form", "Review Complaint", "Outreach Email"]
