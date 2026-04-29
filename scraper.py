@@ -192,7 +192,7 @@ Rules — follow every one:
     return message.content[0].text.strip()
 
 
-SHEET_HEADERS = ["Name", "Address", "Phone", "Website", "Rating", "Reviews", "Email Found", "Outreach Email"]
+SHEET_HEADERS = ["Name", "Address", "Phone", "Website", "Rating", "Reviews", "Email Found", "Closes Early", "No Weekends", "Has Booking Form", "Review Complaint", "Outreach Email"]
 
 
 def get_or_create_tab(sh, tab_name: str):
@@ -212,8 +212,15 @@ def save_to_sheets(results: list[dict], tab_name: str):
         worksheet.append_row(SHEET_HEADERS)
 
     rows = [
-        [r["name"], r["address"], r["phone"], r["website"],
-         r["rating"], r["review_count"], r["email_found"], r["outreach_email"]]
+        [
+            r["name"], r["address"], r["phone"], r["website"],
+            r["rating"], r["review_count"], r["email_found"],
+            "Yes" if r.get("closes_early") else "No",
+            "Yes" if r.get("no_weekends") else "No",
+            "Yes" if r.get("has_booking") else "No",
+            r.get("review_signals", {}).get("complaints", [""])[0][:200] if r.get("review_signals", {}).get("complaints") else "",
+            r["outreach_email"],
+        ]
         for r in results
     ]
     worksheet.append_rows(rows)
