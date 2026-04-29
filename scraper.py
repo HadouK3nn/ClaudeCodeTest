@@ -133,9 +133,17 @@ def scrape_website_features(website: str) -> dict:
         except Exception:
             continue
 
-    generic = {"noreply", "no-reply", "privacy", "support", "info", "webmaster", "admin"}
-    preferred = [e for e in found_emails if e.split("@")[0].lower() not in generic]
-    features["email"] = preferred[0] if preferred else next(iter(found_emails), "")
+    fake_patterns = ["example.com", "domain.com", "sentry.", "wixpress.com", "yoursite", "yourdomain"]
+    fake_usernames = {"noreply", "no-reply", "privacy", "support", "webmaster", "admin", "name", "email", "test", "user"}
+    valid = [
+        e for e in found_emails
+        if not any(p in e.lower() for p in fake_patterns)
+        and e.split("@")[0].lower() not in fake_usernames
+        and not any(e.lower().endswith(ext) for ext in [".png", ".jpg", ".webp", ".gif", ".svg"])
+    ]
+    generic_usernames = {"info", "hello", "contact", "office", "sales", "mail"}
+    preferred = [e for e in valid if e.split("@")[0].lower() not in generic_usernames]
+    features["email"] = preferred[0] if preferred else (valid[0] if valid else "")
     return features
 
 
@@ -178,12 +186,14 @@ Rules — follow every one:
 - Under 80 words total
 - First line: one hyper-specific observation using the most compelling signal above. Something that makes them think "how did they know that?" No greeting. No intro. Just the observation.
 - One sentence: the real cost of this problem (lost jobs, lost revenue)
-- One sentence: what the sender does — automated follow-up that responds to new leads in under 60 seconds, day or night
+- One sentence: what I do — write in first person ("I help...", "I set up...", "I built...") — automated follow-up that responds to new leads in under 60 seconds, day or night
 - Last line: casual low-pressure CTA. E.g. "Worth a quick call?" Never more than one sentence.
 - Write like a sharp friend who noticed something. Not a salesperson.
 - BANNED words: streamline, leverage, optimize, transformative, synergy, solutions, ensure, utilize, excited, pleased, I wanted to reach out, I hope this
 - BANNED punctuation: em dashes (—), en dashes (–), ellipses (…). Use periods and short sentences instead.
-- No name sign-off. Output only the email body."""
+- Start with "Hi," on its own line — nothing before it
+- No sign-off or signature — that will be added separately
+- Output only the email body including the greeting."""
 
     message = client.messages.create(
         model="claude-haiku-4-5-20251001",
@@ -250,6 +260,10 @@ def run(niche: str, city: str):
     save_to_sheets(results, tab_name)
     found_count = sum(1 for r in results if r["email_found"])
     print(f"\nDone. {len(results)} leads saved to '{tab_name}' tab. Emails found: {found_count}/{len(results)}")
+
+    print("\nCreating Gmail drafts...")
+    from gmail_draft import create_drafts_for_leads
+    create_drafts_for_leads(results, niche)
 
 
 if __name__ == "__main__":

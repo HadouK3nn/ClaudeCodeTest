@@ -36,5 +36,7 @@ yarn-error.log*
 *.tmp
 *.temp
 
-# Google service account credentials
+# Google credentials
 credentials.json
+gmail_credentials.json
+gmail_token.json
