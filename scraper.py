@@ -15,7 +15,10 @@ CREDENTIALS_FILE = "credentials.json"
 client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
 
 EMAIL_REGEX = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
-HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+SITE_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+
+BOOKING_KEYWORDS = ["book now", "book online", "schedule", "appointment", "calendly", "housecall", "jobber", "servicetitan", "booksy", "request a quote"]
+CHAT_KEYWORDS = ["intercom", "drift", "tidio", "crisp", "livechat", "tawk.to", "freshchat"]
 
 
 def search_businesses(niche: str, city: str, max_results: int = 20) -> list[dict]:
@@ -23,12 +26,13 @@ def search_businesses(niche: str, city: str, max_results: int = 20) -> list[dict
     headers = {
         "Content-Type": "application/json",
         "X-Goog-Api-Key": GOOGLE_API_KEY,
-        "X-Goog-FieldMask": "places.displayName,places.formattedAddress,places.nationalPhoneNumber,places.websiteUri,places.rating,places.userRatingCount",
+        "X-Goog-FieldMask": (
+            "places.displayName,places.formattedAddress,places.nationalPhoneNumber,"
+            "places.websiteUri,places.rating,places.userRatingCount,"
+            "places.reviews,places.regularOpeningHours"
+        ),
     }
-    body = {
-        "textQuery": f"{niche} in {city}",
-        "maxResultCount": max_results,
-    }
+    body = {"textQuery": f"{niche} in {city}", "maxResultCount": max_results}
 
     response = requests.post(url, headers=headers, json=body)
     response.raise_for_status()
@@ -36,6 +40,13 @@ def search_businesses(niche: str, city: str, max_results: int = 20) -> list[dict
 
     leads = []
     for place in data.get("places", []):
+        hours = place.get("regularOpeningHours", {})
+        periods = hours.get("periods", [])
+        closes_early, no_weekends = analyze_hours(periods)
+
+        reviews = place.get("reviews", [])
+        review_signals = extract_review_signals(reviews)
+
         leads.append({
             "name": place.get("displayName", {}).get("text", ""),
             "address": place.get("formattedAddress", ""),
@@ -43,13 +54,61 @@ def search_businesses(niche: str, city: str, max_results: int = 20) -> list[dict
             "website": place.get("websiteUri", ""),
             "rating": place.get("rating", ""),
             "review_count": place.get("userRatingCount", ""),
+            "closes_early": closes_early,
+            "no_weekends": no_weekends,
+            "review_signals": review_signals,
         })
     return leads
 
 
-def scrape_email(website: str) -> str:
+def analyze_hours(periods: list) -> tuple[bool, bool]:
+    if not periods:
+        return False, False
+
+    closes_early = False
+    days_open = set()
+    for period in periods:
+        open_day = period.get("open", {}).get("day")
+        close_time = period.get("close", {}).get("hour", 24)
+        if open_day is not None:
+            days_open.add(open_day)
+        if close_time and int(close_time) <= 17:
+            closes_early = True
+
+    # days 0=Sunday, 6=Saturday
+    no_weekends = 0 not in days_open and 6 not in days_open
+    return closes_early, no_weekends
+
+
+def extract_review_signals(reviews: list) -> dict:
+    complaint_keywords = ["no response", "didn't call", "never called", "voicemail", "hard to reach",
+                          "slow", "waited", "wait", "no show", "cancelled", "unprofessional", "overpriced"]
+    praise_keywords = ["fast", "quick", "responsive", "same day", "prompt", "on time"]
+
+    complaints = []
+    praises = []
+    for review in reviews:
+        text = review.get("text", {}).get("text", "").lower()
+        rating = review.get("rating", 5)
+        for kw in complaint_keywords:
+            if kw in text and rating <= 3:
+                complaints.append(review.get("text", {}).get("text", ""))
+                break
+        for kw in praise_keywords:
+            if kw in text and rating >= 4:
+                praises.append(kw)
+                break
+
+    return {
+        "complaints": complaints[:2],
+        "praised_for_speed": len(praises) > 0,
+    }
+
+
+def scrape_website_features(website: str) -> dict:
+    features = {"email": "", "has_booking": False, "has_chat": False}
     if not website:
-        return ""
+        return features
 
     base = website.rstrip("/")
     pages_to_try = [base, f"{base}/contact", f"{base}/contact-us", f"{base}/about"]
@@ -57,57 +116,77 @@ def scrape_email(website: str) -> str:
     found_emails = set()
     for url in pages_to_try:
         try:
-            r = requests.get(url, headers=HEADERS, timeout=6, verify=False)
+            r = requests.get(url, headers=SITE_HEADERS, timeout=6, verify=False)
+            html = r.text.lower()
+
             emails = EMAIL_REGEX.findall(r.text)
-            # filter out image/asset false positives
             emails = [e for e in emails if not any(e.endswith(ext) for ext in [".png", ".jpg", ".gif", ".svg", ".css", ".js"])]
             found_emails.update(emails)
+
+            if any(kw in html for kw in BOOKING_KEYWORDS):
+                features["has_booking"] = True
+            if any(kw in html for kw in CHAT_KEYWORDS):
+                features["has_chat"] = True
+
             if found_emails:
                 break
         except Exception:
             continue
 
-    # prefer non-generic emails (not noreply, privacy, etc.)
     generic = {"noreply", "no-reply", "privacy", "support", "info", "webmaster", "admin"}
     preferred = [e for e in found_emails if e.split("@")[0].lower() not in generic]
-    if preferred:
-        return preferred[0]
-    return next(iter(found_emails), "")
+    features["email"] = preferred[0] if preferred else next(iter(found_emails), "")
+    return features
+
+
+def build_signals_summary(lead: dict) -> str:
+    signals = []
+
+    if lead["review_signals"]["complaints"]:
+        complaint = lead["review_signals"]["complaints"][0]
+        signals.append(f'A real customer left this complaint: "{complaint[:200]}"')
+
+    if lead["closes_early"] and lead["no_weekends"]:
+        signals.append("They close before 5pm and are closed on weekends — meaning any lead that comes in after hours is lost.")
+    elif lead["closes_early"]:
+        signals.append("They close before 5pm — leads that come in evenings go unanswered.")
+    elif lead["no_weekends"]:
+        signals.append("They're closed on weekends — a huge gap for emergency service calls.")
+
+    if not lead.get("has_booking"):
+        signals.append("Their website has no online booking or scheduling form — customers have no way to self-book.")
+
+    if lead["rating"] and lead["review_count"]:
+        signals.append(f"They have {lead['review_count']} Google reviews and a {lead['rating']} rating.")
+    elif not lead["website"]:
+        signals.append("They have no website.")
+
+    return "\n".join(f"- {s}" for s in signals) if signals else f"- They have {lead['review_count']} Google reviews and a {lead['rating']} star rating."
 
 
 def generate_outreach(lead: dict, niche: str) -> str:
-    rating = lead["rating"]
-    review_count = lead["review_count"]
-    has_website = bool(lead["website"])
+    signals = build_signals_summary(lead)
 
-    if rating and review_count:
-        business_signal = f"They have {review_count} Google reviews and a {rating} rating."
-    elif review_count:
-        business_signal = f"They have {review_count} Google reviews."
-    elif not has_website:
-        business_signal = "They have no website."
-    else:
-        business_signal = "They have a website but limited online presence."
+    prompt = f"""You are writing a cold email for the sender, who helps local {niche} businesses set up automated lead follow-up so they stop losing jobs to faster competitors.
 
-    prompt = f"""You are writing a cold email for the sender, who helps local {niche} businesses set up automated lead follow-up systems so they stop losing jobs to competitors who respond faster.
+Business: {lead["name"]}, {lead["address"]}
 
-Business: {lead["name"]}, located in {lead["address"]}.
-Signal to use: {business_signal}
+What we know about them:
+{signals}
 
-Rules — follow every single one:
-- Under 80 words total. Count them.
-- First line: one hyper-specific observation about their business based on the signal. No "I hope this finds you well." No "My name is." Just the observation.
-- Second part: one sentence on the pain this causes (losing jobs to faster competitors, missing calls after hours, leads going cold)
-- Third part: one sentence on what the sender does about it — automated follow-up that responds to leads instantly, even at 2am
-- Last line: casual CTA. Examples: "Worth a quick chat?" or "Open to a 10-min call this week?" — never more than one sentence
-- Write like a real person texting a referral. No commas where you'd pause. Short sentences.
-- NEVER use these words: streamline, leverage, optimize, transformative, synergy, solutions, ensure, utilize, I wanted to reach out
-- Do NOT mention the sender's name or sign off with any name
-- Output only the email body. Nothing else."""
+Rules — follow every one:
+- Under 80 words total
+- First line: one hyper-specific observation using the most compelling signal above. Something that makes them think "how did they know that?" No greeting. No intro. Just the observation.
+- One sentence: the real cost of this problem (lost jobs, lost revenue)
+- One sentence: what the sender does — automated follow-up that responds to new leads in under 60 seconds, day or night
+- Last line: casual low-pressure CTA. E.g. "Worth a quick call?" Never more than one sentence.
+- Write like a sharp friend who noticed something. Not a salesperson.
+- BANNED words: streamline, leverage, optimize, transformative, synergy, solutions, ensure, utilize, excited, pleased, I wanted to reach out, I hope this
+- No name sign-off. Output only the email body."""
 
     message = client.messages.create(
         model="claude-haiku-4-5-20251001",
-        max_tokens=400,
+        max_tokens=300,
         messages=[{"role": "user", "content": prompt}],
     )
     return message.content[0].text.strip()
@@ -120,8 +199,7 @@ def get_or_create_tab(sh, tab_name: str):
     try:
         return sh.worksheet(tab_name)
     except gspread.exceptions.WorksheetNotFound:
-        worksheet = sh.add_worksheet(title=tab_name, rows=1000, cols=20)
-        return worksheet
+        return sh.add_worksheet(title=tab_name, rows=1000, cols=20)
 
 
 def save_to_sheets(results: list[dict], tab_name: str):
@@ -129,16 +207,13 @@ def save_to_sheets(results: list[dict], tab_name: str):
     sh = gc.open_by_key(SPREADSHEET_ID)
     worksheet = get_or_create_tab(sh, tab_name)
 
-    existing_headers = worksheet.row_values(1)
-    if existing_headers != SHEET_HEADERS:
+    if worksheet.row_values(1) != SHEET_HEADERS:
         worksheet.clear()
         worksheet.append_row(SHEET_HEADERS)
 
     rows = [
-        [
-            r["name"], r["address"], r["phone"], r["website"],
-            r["rating"], r["review_count"], r["email_found"], r["outreach_email"]
-        ]
+        [r["name"], r["address"], r["phone"], r["website"],
+         r["rating"], r["review_count"], r["email_found"], r["outreach_email"]]
         for r in results
     ]
     worksheet.append_rows(rows)
@@ -148,12 +223,14 @@ def save_to_sheets(results: list[dict], tab_name: str):
 def run(niche: str, city: str):
     print(f"\nSearching for {niche} businesses in {city}...")
     leads = search_businesses(niche, city)
-    print(f"Found {len(leads)} leads. Scraping emails and generating outreach...\n")
+    print(f"Found {len(leads)} leads. Analyzing and generating outreach...\n")
 
     results = []
     for i, lead in enumerate(leads, 1):
         print(f"[{i}/{len(leads)}] {lead['name']}", end=" ", flush=True)
-        email_found = scrape_email(lead["website"])
+        features = scrape_website_features(lead["website"])
+        lead["has_booking"] = features["has_booking"]
+        email_found = features["email"]
         outreach = generate_outreach(lead, niche)
         status = f"— email: {email_found}" if email_found else "— no email found"
         print(status)
