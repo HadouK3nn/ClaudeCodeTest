@@ -107,10 +107,18 @@ Output only the email body. No subject line. No placeholders like [Your Name].""
 SHEET_HEADERS = ["Name", "Address", "Phone", "Website", "Rating", "Reviews", "Email Found", "Outreach Email"]
 
 
-def save_to_sheets(results: list[dict]):
+def get_or_create_tab(sh, tab_name: str):
+    try:
+        return sh.worksheet(tab_name)
+    except gspread.exceptions.WorksheetNotFound:
+        worksheet = sh.add_worksheet(title=tab_name, rows=1000, cols=20)
+        return worksheet
+
+
+def save_to_sheets(results: list[dict], tab_name: str):
     gc = gspread.service_account(filename=CREDENTIALS_FILE)
     sh = gc.open_by_key(SPREADSHEET_ID)
-    worksheet = sh.sheet1
+    worksheet = get_or_create_tab(sh, tab_name)
 
     existing_headers = worksheet.row_values(1)
     if existing_headers != SHEET_HEADERS:
@@ -125,7 +133,7 @@ def save_to_sheets(results: list[dict]):
         for r in results
     ]
     worksheet.append_rows(rows)
-    print(f"Saved {len(rows)} leads to Google Sheets.")
+    print(f"Saved {len(rows)} leads to '{tab_name}' tab.")
 
 
 def run(niche: str, city: str):
@@ -142,9 +150,10 @@ def run(niche: str, city: str):
         print(status)
         results.append({**lead, "email_found": email_found, "outreach_email": outreach})
 
-    save_to_sheets(results)
+    tab_name = niche.strip().title()
+    save_to_sheets(results, tab_name)
     found_count = sum(1 for r in results if r["email_found"])
-    print(f"\nDone. {len(results)} leads saved. Emails found: {found_count}/{len(results)}")
+    print(f"\nDone. {len(results)} leads saved to '{tab_name}' tab. Emails found: {found_count}/{len(results)}")
 
 
 if __name__ == "__main__":
