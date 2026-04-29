@@ -20,8 +20,16 @@ SITE_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWe
 BOOKING_KEYWORDS = ["book now", "book online", "schedule", "appointment", "calendly", "housecall", "jobber", "servicetitan", "booksy", "request a quote"]
 CHAT_KEYWORDS = ["intercom", "drift", "tidio", "crisp", "livechat", "tawk.to", "freshchat"]
 
+NICHE_QUERIES = {
+    "hvac":    ["HVAC", "heating and cooling", "air conditioning repair", "furnace repair"],
+    "plumber": ["plumber", "plumbing contractor", "drain cleaning", "pipe repair"],
+    "roofer":  ["roofer", "roofing contractor", "roof repair", "roofing company"],
+    "dentist": ["dentist", "dental clinic", "family dentist", "dental office"],
+    "electrician": ["electrician", "electrical contractor", "electrical repair"],
+}
 
-def search_businesses(niche: str, city: str, max_results: int = 60) -> list[dict]:
+
+def fetch_places(query: str, city: str) -> list[dict]:
     url = "https://places.googleapis.com/v1/places:searchText"
     headers = {
         "Content-Type": "application/json",
@@ -33,39 +41,52 @@ def search_businesses(niche: str, city: str, max_results: int = 60) -> list[dict
         ),
     }
 
-    leads = []
-    seen_names = set()
+    places = []
     page_token = None
 
-    while len(leads) < max_results:
-        body = {
-            "textQuery": f"{niche} in {city}",
-            "maxResultCount": 20,
-        }
+    while len(places) < 60:
+        body = {"textQuery": f"{query} in {city}", "maxResultCount": 20}
         if page_token:
             body["pageToken"] = page_token
-
         response = requests.post(url, headers=headers, json=body)
         response.raise_for_status()
         data = response.json()
+        places.extend(data.get("places", []))
+        page_token = data.get("nextPageToken")
+        if not page_token:
+            break
 
-        for place in data.get("places", []):
+    return places
+
+
+def search_businesses(niche: str, city: str) -> list[dict]:
+    queries = NICHE_QUERIES.get(niche.lower(), [niche])
+    print(f"  Searching {len(queries)} query variants: {', '.join(queries)}")
+
+    seen_phones = set()
+    seen_names = set()
+    leads = []
+
+    for query in queries:
+        places = fetch_places(query, city)
+        for place in places:
+            phone = place.get("nationalPhoneNumber", "")
             name = place.get("displayName", {}).get("text", "")
-            if name in seen_names:
+            dedup_key = phone if phone else name.lower().strip()
+            if dedup_key in seen_phones or name.lower().strip() in seen_names:
                 continue
-            seen_names.add(name)
+            if phone:
+                seen_phones.add(phone)
+            seen_names.add(name.lower().strip())
 
             hours = place.get("regularOpeningHours", {})
-            periods = hours.get("periods", [])
-            closes_early, no_weekends = analyze_hours(periods)
-
-            reviews = place.get("reviews", [])
-            review_signals = extract_review_signals(reviews)
+            closes_early, no_weekends = analyze_hours(hours.get("periods", []))
+            review_signals = extract_review_signals(place.get("reviews", []))
 
             leads.append({
                 "name": name,
                 "address": place.get("formattedAddress", ""),
-                "phone": place.get("nationalPhoneNumber", ""),
+                "phone": phone,
                 "website": place.get("websiteUri", ""),
                 "rating": place.get("rating", ""),
                 "review_count": place.get("userRatingCount", ""),
@@ -73,10 +94,6 @@ def search_businesses(niche: str, city: str, max_results: int = 60) -> list[dict
                 "no_weekends": no_weekends,
                 "review_signals": review_signals,
             })
-
-        page_token = data.get("nextPageToken")
-        if not page_token:
-            break
 
     return leads
 
@@ -154,12 +171,16 @@ def scrape_website_features(website: str) -> dict:
             continue
 
     fake_patterns = ["example.com", "domain.com", "sentry.", "wixpress.com", "yoursite", "yourdomain"]
-    fake_usernames = {"noreply", "no-reply", "privacy", "support", "webmaster", "admin", "name", "email", "test", "user"}
+    fake_usernames = {"noreply", "no-reply", "privacy", "support", "webmaster", "admin", "name", "email", "test", "user", "your"}
     valid = [
         e for e in found_emails
         if not any(p in e.lower() for p in fake_patterns)
         and e.split("@")[0].lower() not in fake_usernames
-        and not any(e.lower().endswith(ext) for ext in [".png", ".jpg", ".webp", ".gif", ".svg"])
+        and not any(e.lower().endswith(ext) for ext in [".png", ".jpg", ".webp", ".gif", ".svg", ".avif"])
+        and not e.startswith("%")
+        and not e.startswith("u003")
+        and "@" in e
+        and "." in e.split("@")[-1]
     ]
     generic_usernames = {"info", "hello", "contact", "office", "sales", "mail"}
     preferred = [e for e in valid if e.split("@")[0].lower() not in generic_usernames]

@@ -1,4 +1,5 @@
 import os
+import re
 import base64
 from email.mime.text import MIMEText
 from google.auth.transport.requests import Request
@@ -7,6 +8,25 @@ from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 
 SCOPES = ["https://www.googleapis.com/auth/gmail.compose"]
+
+VALID_EMAIL_RE = re.compile(r"^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$")
+FAKE_PATTERNS = ["example.com", "domain.com", "sentry.", "wixpress.com", "yoursite", "yourdomain"]
+FAKE_USERNAMES = {"noreply", "no-reply", "privacy", "your", "name", "email", "test", "user", "webmaster", "admin"}
+BAD_EXTENSIONS = (".png", ".jpg", ".webp", ".gif", ".svg", ".avif", ".jpeg")
+
+
+def is_valid_email(email: str) -> bool:
+    if not email or not VALID_EMAIL_RE.match(email):
+        return False
+    if email.startswith("%") or email.startswith("u003"):
+        return False
+    if any(p in email.lower() for p in FAKE_PATTERNS):
+        return False
+    if email.split("@")[0].lower() in FAKE_USERNAMES:
+        return False
+    if email.lower().endswith(BAD_EXTENSIONS):
+        return False
+    return True
 
 SIGNATURE = """
 --
@@ -74,12 +94,18 @@ def create_drafts_for_leads(leads: list[dict], niche: str):
     service = get_gmail_service()
     created = 0
     skipped = 0
+    invalid = 0
     for lead in leads:
-        if not lead.get("email_found"):
+        email = lead.get("email_found", "")
+        if not email:
             skipped += 1
             continue
+        if not is_valid_email(email):
+            print(f"Skipped (invalid email): {lead['name']} -> {email}")
+            invalid += 1
+            continue
         subject = generate_subject(lead)
-        draft_id = create_draft(service, lead["email_found"], subject, lead["outreach_email"])
-        print(f"Draft created: {lead['name']} -> {lead['email_found']} (id: {draft_id})")
+        draft_id = create_draft(service, email, subject, lead["outreach_email"])
+        print(f"Draft created: {lead['name']} -> {email} (id: {draft_id})")
         created += 1
-    print(f"\n{created} drafts created. {skipped} leads skipped (no email found).")
+    print(f"\n{created} drafts created. {skipped} skipped (no email). {invalid} skipped (invalid email).")
