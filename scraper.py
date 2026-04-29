@@ -21,7 +21,7 @@ BOOKING_KEYWORDS = ["book now", "book online", "schedule", "appointment", "calen
 CHAT_KEYWORDS = ["intercom", "drift", "tidio", "crisp", "livechat", "tawk.to", "freshchat"]
 
 
-def search_businesses(niche: str, city: str, max_results: int = 20) -> list[dict]:
+def search_businesses(niche: str, city: str, max_results: int = 60) -> list[dict]:
     url = "https://places.googleapis.com/v1/places:searchText"
     headers = {
         "Content-Type": "application/json",
@@ -29,35 +29,55 @@ def search_businesses(niche: str, city: str, max_results: int = 20) -> list[dict
         "X-Goog-FieldMask": (
             "places.displayName,places.formattedAddress,places.nationalPhoneNumber,"
             "places.websiteUri,places.rating,places.userRatingCount,"
-            "places.reviews,places.regularOpeningHours"
+            "places.reviews,places.regularOpeningHours,nextPageToken"
         ),
     }
-    body = {"textQuery": f"{niche} in {city}", "maxResultCount": max_results}
-
-    response = requests.post(url, headers=headers, json=body)
-    response.raise_for_status()
-    data = response.json()
 
     leads = []
-    for place in data.get("places", []):
-        hours = place.get("regularOpeningHours", {})
-        periods = hours.get("periods", [])
-        closes_early, no_weekends = analyze_hours(periods)
+    seen_names = set()
+    page_token = None
 
-        reviews = place.get("reviews", [])
-        review_signals = extract_review_signals(reviews)
+    while len(leads) < max_results:
+        body = {
+            "textQuery": f"{niche} in {city}",
+            "maxResultCount": 20,
+        }
+        if page_token:
+            body["pageToken"] = page_token
 
-        leads.append({
-            "name": place.get("displayName", {}).get("text", ""),
-            "address": place.get("formattedAddress", ""),
-            "phone": place.get("nationalPhoneNumber", ""),
-            "website": place.get("websiteUri", ""),
-            "rating": place.get("rating", ""),
-            "review_count": place.get("userRatingCount", ""),
-            "closes_early": closes_early,
-            "no_weekends": no_weekends,
-            "review_signals": review_signals,
-        })
+        response = requests.post(url, headers=headers, json=body)
+        response.raise_for_status()
+        data = response.json()
+
+        for place in data.get("places", []):
+            name = place.get("displayName", {}).get("text", "")
+            if name in seen_names:
+                continue
+            seen_names.add(name)
+
+            hours = place.get("regularOpeningHours", {})
+            periods = hours.get("periods", [])
+            closes_early, no_weekends = analyze_hours(periods)
+
+            reviews = place.get("reviews", [])
+            review_signals = extract_review_signals(reviews)
+
+            leads.append({
+                "name": name,
+                "address": place.get("formattedAddress", ""),
+                "phone": place.get("nationalPhoneNumber", ""),
+                "website": place.get("websiteUri", ""),
+                "rating": place.get("rating", ""),
+                "review_count": place.get("userRatingCount", ""),
+                "closes_early": closes_early,
+                "no_weekends": no_weekends,
+                "review_signals": review_signals,
+            })
+
+        page_token = data.get("nextPageToken")
+        if not page_token:
+            break
+
     return leads
 
 
