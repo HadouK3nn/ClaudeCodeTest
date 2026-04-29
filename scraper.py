@@ -76,25 +76,34 @@ def scrape_email(website: str) -> str:
 
 
 def generate_outreach(lead: dict, niche: str) -> str:
-    prompt = f"""You are writing a short, personalized cold outreach email on behalf of the sender, a marketing automation specialist.
+    rating = lead["rating"]
+    review_count = lead["review_count"]
+    has_website = bool(lead["website"])
 
-Business details:
-- Name: {lead["name"]}
-- Location: {lead["address"]}
-- Phone: {lead["phone"]}
-- Website: {"Yes - " + lead["website"] if lead["website"] else "No website found"}
-- Google Rating: {lead["rating"] if lead["rating"] else "No rating"} ({lead["review_count"] if lead["review_count"] else 0} reviews)
-- Niche: {niche}
+    if rating and review_count:
+        business_signal = f"They have {review_count} Google reviews and a {rating} rating."
+    elif review_count:
+        business_signal = f"They have {review_count} Google reviews."
+    elif not has_website:
+        business_signal = "They have no website."
+    else:
+        business_signal = "They have a website but limited online presence."
 
-Write a cold email that:
-1. Opens with a specific observation about their business (use website, rating, or review count)
-2. Identifies one clear pain point (missing leads, no follow-up system, slow response time)
-3. Offers a specific solution: AI-powered lead follow-up + CRM automation
-4. Ends with a simple, low-pressure call to action (15-min call)
-5. Sounds human, not salesy — conversational tone
-6. Is under 150 words
+    prompt = f"""You are writing a cold email for the sender, who helps local {niche} businesses set up automated lead follow-up systems so they stop losing jobs to competitors who respond faster.
 
-Output only the email body. No subject line. No placeholders like [Your Name]."""
+Business: {lead["name"]}, located in {lead["address"]}.
+Signal to use: {business_signal}
+
+Rules — follow every single one:
+- Under 80 words total. Count them.
+- First line: one hyper-specific observation about their business based on the signal. No "I hope this finds you well." No "My name is." Just the observation.
+- Second part: one sentence on the pain this causes (losing jobs to faster competitors, missing calls after hours, leads going cold)
+- Third part: one sentence on what the sender does about it — automated follow-up that responds to leads instantly, even at 2am
+- Last line: casual CTA. Examples: "Worth a quick chat?" or "Open to a 10-min call this week?" — never more than one sentence
+- Write like a real person texting a referral. No commas where you'd pause. Short sentences.
+- NEVER use these words: streamline, leverage, optimize, transformative, synergy, solutions, ensure, utilize, I wanted to reach out
+- Do NOT mention the sender's name or sign off with any name
+- Output only the email body. Nothing else."""
 
     message = client.messages.create(
         model="claude-haiku-4-5-20251001",
