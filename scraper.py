@@ -157,6 +157,14 @@ def run(niche: str, city: str):
 
 
 if __name__ == "__main__":
-    niche = input("Niche (e.g. HVAC, plumber, roofer): ").strip()
-    city = input("City (e.g. Dallas Texas): ").strip()
+    import sys
+    if len(sys.argv) == 3:
+        niche, city = sys.argv[1], sys.argv[2]
+    elif len(sys.argv) == 1:
+        from schedule_config import get_todays_target
+        niche, city = get_todays_target()
+        print(f"Auto mode: running today's target — {niche} in {city}")
+    else:
+        niche = input("Niche (e.g. HVAC, plumber, roofer): ").strip()
+        city = input("City (e.g. Dallas Texas): ").strip()
     run(niche, city)
