@@ -9,7 +9,7 @@ load_dotenv()
 
 GOOGLE_API_KEY = os.getenv("GOOGLE_PLACES_API_KEY")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
-SPREADSHEET_ID = "1UrkAt6Rb2hjHTOWpQpQfdReLsuCwSqJxaVRsLlH03Bg"
+SPREADSHEET_ID = os.getenv("SPREADSHEET_ID")
 CREDENTIALS_FILE = "credentials.json"
 GHL_PRIVATE_TOKEN = os.getenv("GHL_PRIVATE_TOKEN")
 GHL_LOCATION_ID = os.getenv("GHL_LOCATION_ID")
@@ -230,7 +230,7 @@ def scrape_website_features(website: str) -> dict:
     return features
 
 
-ddef find_email_hunter(domain: str) -> str:
+def find_email_hunter(domain: str) -> str:
     hunter_key = os.getenv("HUNTER_API_KEY")
     if not hunter_key or not domain:
         return ""
