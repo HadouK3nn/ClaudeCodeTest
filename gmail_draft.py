@@ -6,6 +6,10 @@ from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
+from dotenv import load_dotenv
+
+# Read settings (API keys, signature details) from the local .env file
+load_dotenv()
 
 SCOPES = ["https://www.googleapis.com/auth/gmail.compose"]
 
@@ -28,12 +32,13 @@ def is_valid_email(email: str) -> bool:
         return False
     return True
 
-SIGNATURE = """
+# Signature details come from .env so personal contact info never lives in the code
+SIGNATURE = f"""
 --
-Your Name
-Xavvi Digital
-+00 000 000 0000
-you@yourcompany.com"""
+{os.getenv("SENDER_NAME", "Your Name")}
+{os.getenv("SENDER_COMPANY", "Your Company")}
+{os.getenv("SENDER_PHONE", "+00 000 000 0000")}
+{os.getenv("SENDER_EMAIL", "you@yourcompany.com")}"""
 CREDENTIALS_FILE = "gmail_credentials.json"
 TOKEN_FILE = "gmail_token.json"
 
