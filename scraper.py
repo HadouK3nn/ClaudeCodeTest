@@ -359,7 +359,7 @@ def build_signals_summary(lead: dict) -> str:
 def generate_outreach(lead: dict, niche: str) -> tuple[str, str]:
     signals = build_signals_summary(lead)
 
-    prompt = f"""You are writing a cold email for the sender, who helps local {niche} businesses set up automated lead follow-up so they stop losing jobs to faster competitors.
+    prompt = f"""You are writing a cold email for {os.getenv("SENDER_NAME", "the sender")}, who helps local {niche} businesses set up automated lead follow-up so they stop losing jobs to faster competitors.
 
 Business: {lead["name"]}, {lead["address"]}
 
